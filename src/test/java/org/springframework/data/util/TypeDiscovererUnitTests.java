@@ -34,7 +34,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.core.ResolvableType;
 import org.springframework.data.geo.GeoResults;
+import org.springframework.data.mapping.PropertyPath;
+import org.springframework.data.mapping.PropertyReferenceException;
 import org.springframework.data.repository.Repository;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.ReflectionUtils;
 
 /**
@@ -378,6 +381,59 @@ public class TypeDiscovererUnitTests {
 		assertThat(domainType.isAssignableFrom(actualType)).isTrue();
 	}
 
+	@Test // GH-3500
+	void superclassFieldsDoNotHideSubclassFields() {
+
+		TypeDiscoverer<?> discoverer = TypeDiscoverer.ofCached(ResolvableType.forClass(TheOne.class));
+
+		assertThat(discoverer.getProperty("theOne").getType()).isEqualTo(String.class);
+	}
+
+	@Test // GH-3492
+	void doesNotRetainUnknownPropertyNames() {
+
+		TypeDiscoverer<?> discoverer = new TypeDiscoverer<>(ResolvableType.forClass(SuperclassWithProperties.class));
+
+		assertThat(discoverer.getProperty("theOther").getType()).isEqualTo(String.class);
+
+		int knownProperties = getProperties(discoverer).size();
+
+		for (int i = 0; i < 10_000; i++) {
+			assertThat(discoverer.getProperty("unknown" + i)).isNull();
+			assertThat(discoverer.getProperty("theOther.unknown" + i)).isNull();
+		}
+
+		assertThat(getProperties(discoverer)).hasSize(knownProperties) //
+				.doesNotContainKeys("unknown0", "unknown9999");
+		assertThat(getProperties((TypeDiscoverer<?>) discoverer.getProperty("theOther"))) //
+				.doesNotContainKeys("unknown0", "unknown9999");
+	}
+
+	@Test // GH-3492
+	void propertyPathLookupsDoNotRetainUnknownPropertyNames() {
+
+		TypeInformation<SuperclassWithProperties> type = TypeInformation.of(SuperclassWithProperties.class);
+
+		assertThat(type.getProperty("theOne")).isNotNull();
+
+		int knownProperties = getProperties((TypeDiscoverer<?>) type).size();
+
+		for (int i = 0; i < 1_000; i++) {
+
+			String source = "attackerSupplied" + i;
+
+			assertThatExceptionOfType(PropertyReferenceException.class).isThrownBy(() -> PropertyPath.from(source, type));
+		}
+
+		assertThat(getProperties((TypeDiscoverer<?>) type)).hasSize(knownProperties) //
+				.doesNotContainKeys("attackerSupplied0", "attackerSupplied999", "attacker");
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Map<String, TypeInformation<?>> getProperties(TypeDiscoverer<?> discoverer) {
+		return ((Lazy<Map<String, TypeInformation<?>>>) ReflectionTestUtils.getField(discoverer, "fields")).get();
+	}
+
 	class Person {
 
 		Addresses addresses;
@@ -485,6 +541,16 @@ public class TypeDiscovererUnitTests {
 	static abstract class SomeType<Self extends SomeType<Self>> {
 
 	}
+
+	static class SuperclassWithProperties {
+		private CharSequence theOne;
+		private String theOther;
+	}
+
+	class TheOne extends SuperclassWithProperties {
+		private String theOne;
+	}
+
 
 	@SuppressWarnings("rawtypes")
 	interface RepoWithRawGenerics extends Repository<SomeType, SomeType> {
